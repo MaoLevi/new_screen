@@ -9,6 +9,7 @@ export interface InterfaceItem {
   protocol: string
   direction: 'Outbound' | 'Inbound' | 'Bidirectional'
   flowStatus: FlowStatus
+  color?: string
 }
 
 export interface SystemItem {
@@ -20,6 +21,7 @@ export interface SystemItem {
   status: 'תקינה' | 'אזהרה' | 'תקלה' | 'Unknown'
   x: number
   y: number
+  color?: string
   interfaces: InterfaceItem[]
 }
 

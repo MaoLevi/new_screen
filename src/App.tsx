@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { CSSProperties, FormEvent } from 'react'
 import type { ConnectionItem, Environment, InterfaceItem, SystemItem } from './types'
 
 const initialSystems: SystemItem[] = [
@@ -161,6 +161,27 @@ const initialConnections: ConnectionItem[] = [
   { id: 'con-17', sourceInterfaceId: 'int-ex-qa-metrics', targetInterfaceId: 'int-test-mock', direction: 'Outbound', flowStatus: 'Flowing', connectivityStatus: 'Connected' },
 ]
 
+const interfaceColors = [
+  '#ef5350', '#ec407a', '#ab47bc', '#7e57c2', '#5c6bc0', '#4285f4',
+  '#29b6f6', '#26a69a', '#66bb6a', '#9ccc65', '#d4a72c', '#ffa726',
+  '#ff7043', '#8d6e63', '#78909c', '#607d8b',
+]
+const defaultAccentColor = '#315dca'
+const accentColors = [defaultAccentColor, ...interfaceColors]
+const relativeLuminance = (color: string) => {
+  const value = Number.parseInt(color.slice(1), 16)
+  if (!/^#[\da-f]{6}$/i.test(color) || Number.isNaN(value)) return 1
+  const channel = (byte: number) => {
+    const normalized = byte / 255
+    return normalized <= .04045 ? normalized / 12.92 : ((normalized + .055) / 1.055) ** 2.4
+  }
+  return .2126 * channel((value >> 16) & 255) +
+    .7152 * channel((value >> 8) & 255) +
+    .0722 * channel(value & 255)
+}
+const textColorForBackground = (color: string) => relativeLuminance(color) > .179 ? '#172033' : '#fff'
+const accentTextColor = (color: string) => relativeLuminance(color) > .179 ? '#172033' : color
+
 type WorkspaceSnapshot = { systems: SystemItem[]; connections: ConnectionItem[] }
 type ToastMessage = { title: string; message: string; kind: 'success' | 'warning' | 'error' }
 type Language = 'he' | 'en'
@@ -232,6 +253,17 @@ const englishText: Record<string, string> = {
   'בחר את מערכות הסביבה הנוכחית': 'Select systems in current environment',
   'מערכות נבחרות': 'Selected systems', 'אין מערכות בטאב הזה': 'No systems in this tab',
   'אין מערכות שנבחרו בטאב הזה בסביבה זו': 'This tab has no selected systems in this environment',
+  'תקלות בלבד': 'Issues only', 'הצגת כל הקשרים': 'Show all connections',
+  'אין תקלות במערכות המוצגות': 'No issues in the visible systems',
+  'צבע הממשק': 'Interface color', 'בחירת צבע לממשק': 'Choose an interface color',
+  'בחירת צבע מותאם אישית': 'Choose a custom color', 'צבע ברירת מחדל': 'Reset color',
+  'צבע מסמן את הממשק; כשל נשאר אדום': 'Color identifies the interface; failures stay red',
+  'צבע מערכת': 'System color', 'בחירת צבע למערכת': 'Choose a system color',
+  'הצבע מסמן את המערכת וגם את הקווים הפעילים שלה': 'The color identifies the system and its active connections',
+  'צבע הדגשה': 'Accent color', 'צבע אחיד לכפתורים, לבחירות ולהדגשות בממשק': 'One accent color for buttons, selections, and highlights',
+  'איפוס לצבעים המקוריים': 'Reset original colors',
+  'צבע הקו מזהה ממשק; תקלות נשארות אדומות': 'Line color identifies the interface; failures remain red',
+  'צבע מותאם': 'Custom color',
   'תקינה': 'Healthy', 'אזהרה': 'Warning', 'תקלה': 'Failure',
   'מערכת ניהול לקוחות ומכירות': 'Customer and sales management',
   'חיוב ותשלומים': 'Billing and payments', 'ניהול משאבים ומלאי': 'Resource and inventory management',
@@ -263,6 +295,7 @@ const icon = (name: string) => {
 function App() {
   const [environment, setEnvironment] = useState<Environment>('תוכנה')
   const [language, setLanguage] = useState<Language>(() => localStorage.getItem('workspace-language') === 'en' ? 'en' : 'he')
+  const [accentColor, setAccentColor] = useState(defaultAccentColor)
   const [tabs, setTabs] = useState<WorkspaceTab[]>([
     { id: 'map', name: 'מפת המערכות', systemIds: null },
     { id: 'connections', name: 'ניהול חיבורים', systemIds: null },
@@ -285,6 +318,7 @@ function App() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(true)
   const [settingsSection, setSettingsSection] = useState<'general' | 'map' | 'notifications'>('general')
   const [showMapLegend, setShowMapLegend] = useState(true)
+  const [failuresOnly, setFailuresOnly] = useState(false)
   const [flowAnimations, setFlowAnimations] = useState(true)
   const [zoomStep, setZoomStep] = useState(.1)
   const canvasRef = useRef<HTMLDivElement | null>(null)
@@ -402,7 +436,7 @@ function App() {
   const activeWorkspaceTab = tabs.find((tab) => tab.id === activeTab) ?? tabs[0]
   const tabHasSystemsInEnvironment = activeWorkspaceTab.systemIds === null ||
     systems.some((system) => system.environment === environment && (activeWorkspaceTab.systemIds ?? []).includes(system.id))
-  const visibleSystems = useMemo(() => systems.filter((system) =>
+  const tabSystems = useMemo(() => systems.filter((system) =>
     system.environment === environment &&
     (activeWorkspaceTab.systemIds === null || activeWorkspaceTab.systemIds.includes(system.id)) &&
     (!search || `${system.name} ${system.description} ${system.ipAddress}`.toLowerCase().includes(search.toLowerCase()))
@@ -413,17 +447,25 @@ function App() {
     environmentForInterface(connection.targetInterfaceId) === environment
   ), [connections, environment, systems])
 
-  const visibleConnections = useMemo(() => environmentConnections.filter((connection) =>
-    visibleSystems.some((system) => system.interfaces.some((item) => item.id === connection.sourceInterfaceId)) &&
-    visibleSystems.some((system) => system.interfaces.some((item) => item.id === connection.targetInterfaceId))
-  ), [environmentConnections, visibleSystems])
-
-  const activeAlerts = useMemo(() => environmentConnections.filter((connection) =>
+  const hasConnectionIssue = (connection: ConnectionItem) =>
     connection.connectivityStatus === 'Disconnected' ||
     connection.flowStatus === 'Failed' ||
     (connection.direction === 'Bidirectional' &&
       (connection.reverseConnectivityStatus === 'Disconnected' || connection.reverseFlowStatus === 'Failed'))
-  ), [environmentConnections])
+
+  const visibleConnections = useMemo(() => environmentConnections.filter((connection) =>
+    tabSystems.some((system) => system.interfaces.some((item) => item.id === connection.sourceInterfaceId)) &&
+    tabSystems.some((system) => system.interfaces.some((item) => item.id === connection.targetInterfaceId)) &&
+    (!failuresOnly || hasConnectionIssue(connection))
+  ), [environmentConnections, tabSystems, failuresOnly])
+
+  const visibleSystems = useMemo(() => failuresOnly
+    ? tabSystems.filter((system) => visibleConnections.some((connection) =>
+      system.interfaces.some((item) => item.id === connection.sourceInterfaceId || item.id === connection.targetInterfaceId)
+    ))
+    : tabSystems, [tabSystems, visibleConnections, failuresOnly])
+
+  const activeAlerts = useMemo(() => environmentConnections.filter(hasConnectionIssue), [environmentConnections])
 
   const selectedSystem = selected.type === 'system' ? systems.find((item) => item.id === selected.id) : undefined
   const selectedInterface = selected.type === 'interface'
@@ -489,6 +531,12 @@ function App() {
 
   const getInterfaceName = (id: string) =>
     systems.flatMap((item) => item.interfaces).find((item) => item.id === id)?.name ?? id
+
+  const getInterfaceColor = (id: string) =>
+    systems.flatMap((item) => item.interfaces).find((item) => item.id === id)?.color
+
+  const getSystemColorForInterface = (interfaceId: string) =>
+    systems.find((system) => system.interfaces.some((item) => item.id === interfaceId))?.color
 
   const flowLabel = (status: string) => t(({
     Flowing: 'מידע עובר',
@@ -628,6 +676,22 @@ function App() {
     setToast({ title: t('הממשק נוסף'), message: t('נוסף ממשק חדש למערכת.'), kind: 'success' })
   }
 
+  const setInterfaceColor = (interfaceId: string, color?: string) => {
+    if (getInterfaceColor(interfaceId) === color) return
+    saveHistory()
+    setSystems((current) => current.map((system) => ({
+      ...system,
+      interfaces: system.interfaces.map((item) => item.id === interfaceId ? { ...item, color } : item),
+    })))
+  }
+
+  const setSystemColor = (systemId: string, color?: string) => {
+    const currentColor = systems.find((system) => system.id === systemId)?.color
+    if (currentColor === color) return
+    saveHistory()
+    setSystems((current) => current.map((system) => system.id === systemId ? { ...system, color } : system))
+  }
+
   const deleteSystem = (systemId: string) => {
     saveHistory()
     const system = systems.find((item) => item.id === systemId)
@@ -674,6 +738,7 @@ function App() {
     connectivityStatus: NonNullable<ConnectionItem['connectivityStatus']>,
     laneOffset: number,
     label: string,
+    interfaceColor?: string,
   ) => {
     const dx = to.x - from.x
     const dy = to.y - from.y
@@ -696,8 +761,17 @@ function App() {
       <g key={`${connection.id}-${label}`} className="connection-group" onClick={() => setSelected({ type: 'connection', id: connection.id })}>
         <title>{`${label}: ${flowLabel(flowStatus)} · ${connectivityLabel(connectivityStatus)}`}</title>
         <path d={path} className={`connection-hit-area ${stateClass}`} />
-        <path d={path} className={`connection-shadow ${stateClass}`} />
-        <path d={path} className={`connection ${stateClass}`} markerEnd={marker} />
+        <path
+          d={path}
+          className={`connection-shadow ${stateClass}`}
+          style={flowStatus === 'Flowing' && interfaceColor ? { stroke: interfaceColor, opacity: .24 } : undefined}
+        />
+        <path
+          d={path}
+          className={`connection ${stateClass}`}
+          markerEnd={marker}
+          style={flowStatus === 'Flowing' && interfaceColor ? { stroke: interfaceColor } : undefined}
+        />
         {flowStatus === 'Flowing' && flowAnimations && <path d={path} className="flow-stream" markerEnd="url(#arrow-ok)" />}
         {connectivityStatus === 'Disconnected' && (
           <g className="failure-marker" transform={`translate(${to.x} ${to.y})`}>
@@ -712,6 +786,11 @@ function App() {
   return (
     <div
       className={`app ${dark ? 'dark' : ''} ${language === 'en' ? 'english' : ''} ${environment === 'תרגילית' ? 'environment-exercise' : 'environment-software'}`}
+      style={{
+        '--app-accent': accentColor,
+        '--app-accent-text': accentTextColor(accentColor),
+        '--app-accent-foreground': textColorForBackground(accentColor),
+      } as CSSProperties}
       lang={language}
       dir={language === 'he' ? 'rtl' : 'ltr'}
     >
@@ -778,6 +857,37 @@ function App() {
                           <span className="theme-preview dark-preview">☾</span><strong>{t('כהה')}</strong>
                         </button>
                       </div>
+                      <section className="global-accent-settings">
+                        <div className="global-accent-heading">
+                          <span><strong>{t('צבע הדגשה')}</strong><small>{t('צבע אחיד לכפתורים, לבחירות ולהדגשות בממשק')}</small></span>
+                          <input
+                            type="color"
+                            aria-label={t('צבע הדגשה')}
+                            value={accentColor}
+                            onChange={(event) => setAccentColor(event.target.value)}
+                          />
+                        </div>
+                        <div className="global-accent-swatches" role="group" aria-label={t('צבע הדגשה')}>
+                          {accentColors.map((color) => (
+                            <button
+                              type="button"
+                              key={color}
+                              className={accentColor === color ? 'selected' : ''}
+                              style={{ backgroundColor: color }}
+                              title={color}
+                              aria-label={`${t('צבע הדגשה')} ${color}`}
+                              aria-pressed={accentColor === color}
+                              onClick={() => setAccentColor(color)}
+                            />
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          className="accent-reset"
+                          disabled={accentColor === defaultAccentColor}
+                          onClick={() => setAccentColor(defaultAccentColor)}
+                        >{t('איפוס לצבעים המקוריים')}</button>
+                      </section>
                       <div className="settings-info"><b>{t('סביבה פעילה')}</b><span>{t(environment)}</span></div>
                       <label className="language-setting">
                         <span><strong>{t('שפה')}</strong><small>{t('שפת התצוגה וכיוון הממשק')}</small></span>
@@ -951,6 +1061,16 @@ function App() {
                 </div>
               )}
             </div>
+            <button
+              className={`issues-filter ${failuresOnly ? 'active' : ''}`}
+              aria-pressed={failuresOnly}
+              onClick={() => setFailuresOnly((value) => !value)}
+              title={t(failuresOnly ? 'הצגת כל הקשרים' : 'תקלות בלבד')}
+            >
+              <span aria-hidden="true">!</span>
+              {t(failuresOnly ? 'הצגת כל הקשרים' : 'תקלות בלבד')}
+              <b>{visibleConnections.filter(hasConnectionIssue).length}</b>
+            </button>
             <div className="history-controls" aria-label="היסטוריית פעולות">
               <button onClick={undo} disabled={history.past.length === 0} title="ביטול הפעולה האחרונה (Ctrl+Z)" aria-label="ביטול פעולה">↶</button>
               <button onClick={redo} disabled={history.future.length === 0} title="ביצוע חוזר (Ctrl+Y)" aria-label="ביצוע חוזר">↷</button>
@@ -1041,6 +1161,7 @@ function App() {
                         connection, source, target, connection.flowStatus, connection.connectivityStatus,
                         bidirectional ? -9 : 0,
                         language === 'en' ? `${sourceName} → ${targetName}` : `מ־${sourceName} אל ${targetName}`,
+                        getInterfaceColor(connection.sourceInterfaceId) ?? getSystemColorForInterface(connection.sourceInterfaceId),
                       )}
                       {bidirectional && renderConnectionLane(
                         connection, target, source,
@@ -1048,6 +1169,7 @@ function App() {
                         connection.reverseConnectivityStatus ?? 'Unknown',
                         -9,
                         language === 'en' ? `${targetName} → ${sourceName}` : `מ־${targetName} אל ${sourceName}`,
+                        getInterfaceColor(connection.targetInterfaceId) ?? getSystemColorForInterface(connection.targetInterfaceId),
                       )}
                     </g>
                   )
@@ -1057,7 +1179,11 @@ function App() {
                 <article
                   key={system.id}
                   className={`system-tile ${openSystem === system.id ? 'open' : ''} ${selectedSystem?.id === system.id ? 'selected' : ''}`}
-                  style={{ left: system.x, top: system.y }}
+                  style={{
+                    left: system.x,
+                    top: system.y,
+                    borderInlineStart: system.color ? `4px solid ${system.color}` : undefined,
+                  }}
                   onContextMenu={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
@@ -1080,9 +1206,13 @@ function App() {
                   onClick={() => { setOpenSystem(openSystem === system.id ? null : system.id); setSelected({ type: 'system', id: system.id }) }}
                 >
                   <div className="tile-main">
-                    <div className="system-symbol">
-                      {system.name.slice(0, 2).toUpperCase()}
-                    </div>
+                    <div
+                      className="system-symbol"
+                      style={system.color ? {
+                        backgroundColor: system.color,
+                        color: textColorForBackground(system.color),
+                      } : undefined}
+                    >{system.name.slice(0, 2).toUpperCase()}</div>
                     <div className="tile-copy">
                       <div className="tile-title">                      <strong>{system.name}</strong><span className={`status-dot ${statusClass(system.status)}`} /></div>
                       <span className="tile-description">{t(system.description)}</span>
@@ -1095,6 +1225,9 @@ function App() {
                         <button
                           key={interfaceItem.id}
                           className="interface-card"
+                          style={(interfaceItem.color ?? system.color)
+                            ? { borderInlineStart: `3px solid ${interfaceItem.color ?? system.color}` }
+                            : undefined}
                           onClick={(event) => { event.stopPropagation(); setSelected({ type: 'interface', id: interfaceItem.id }) }}
                         >
                           <span className={`interface-status ${statusClass(interfaceItem.flowStatus)}`} />
@@ -1110,6 +1243,7 @@ function App() {
                   <strong>{t('ללא תוצאות')}</strong>
                   <span>{!tabHasSystemsInEnvironment
                     ? t('אין מערכות שנבחרו בטאב הזה בסביבה זו')
+                    : failuresOnly ? t('אין תקלות במערכות המוצגות')
                     : t('לא נמצאו מערכות בסביבה זו לפי החיפוש')}</span>
                 </div>
               )}
@@ -1118,6 +1252,7 @@ function App() {
               <strong>{t('איך לקרוא את הקווים')}</strong>
               <span><i className="legend-arrow">▶</i> {t('ראש החץ מצביע אל מקבל המידע')}</span>
               <span><i className="legend-line flowing" /> {t('מידע עובר בכיוון החץ')}</span>
+              <span><i className="legend-line custom-color" /> {t('צבע הקו מזהה ממשק; תקלות נשארות אדומות')}</span>
               <span><i className="legend-line idle" /> {t('אין כרגע תעבורה בכיוון הזה')}</span>
               <span><i className="legend-line failed" /> {t('העברה נכשלה')}</span>
               <span><i className="legend-failure">×</i> {t('החיבור ליעד נכשל')}</span>
@@ -1197,6 +1332,42 @@ function App() {
               <div className="detail-row"><span>{t('סביבה')}</span><strong>{t(selectedSystem.environment)}</strong></div>
               <div className="detail-row"><span>{t('כתובת IP')}</span><strong dir="ltr">{selectedSystem.ipAddress}</strong></div>
               <div className="detail-row"><span>{t('סטטוס')}</span><strong className={statusClass(selectedSystem.status)}>{t(selectedSystem.status === 'Unknown' ? 'לא נבדק' : selectedSystem.status)}</strong></div>
+              <section className="interface-color-settings system-color-settings">
+                <div className="interface-color-heading">
+                  <strong>{t('צבע מערכת')}</strong>
+                  <span className="color-preview" style={{ backgroundColor: selectedSystem.color ?? '#8995a8' }} />
+                </div>
+                <p>{t('הצבע מסמן את המערכת וגם את הקווים הפעילים שלה')}</p>
+                <div className="interface-color-swatches" role="group" aria-label={t('צבע מערכת')}>
+                  {interfaceColors.map((color) => (
+                    <button
+                      type="button"
+                      key={color}
+                      className={selectedSystem.color === color ? 'color-swatch selected' : 'color-swatch'}
+                      style={{ backgroundColor: color }}
+                      title={color}
+                      aria-label={`${t('צבע מערכת')} ${color}`}
+                      aria-pressed={selectedSystem.color === color}
+                      onClick={() => setSystemColor(selectedSystem.id, color)}
+                    />
+                  ))}
+                </div>
+                <label className="custom-color-control">
+                  <span>{t('בחירת צבע למערכת')}</span>
+                  <input
+                    type="color"
+                    aria-label={t('בחירת צבע למערכת')}
+                    value={selectedSystem.color ?? '#5c6bc0'}
+                    onChange={(event) => setSystemColor(selectedSystem.id, event.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="color-reset"
+                  disabled={!selectedSystem.color}
+                  onClick={() => setSystemColor(selectedSystem.id, undefined)}
+                >{t('צבע ברירת מחדל')}</button>
+              </section>
               <h3>{t('ממשקים')} ({selectedSystem.interfaces.length})</h3>
               {selectedSystem.interfaces.map((item) => (
                 <button className="inspector-interface" key={item.id} onClick={() => setSelected({ type: 'interface', id: item.id })}>
@@ -1219,7 +1390,42 @@ function App() {
               <div className="detail-row"><span>Protocol</span><strong>{selectedInterface.protocol}</strong></div>
               <div className="detail-row"><span>{t('כיוון')}</span><strong>{t(selectedInterface.direction === 'Outbound' ? 'יוצא' : selectedInterface.direction === 'Inbound' ? 'נכנס' : 'דו־כיווני')}</strong></div>
               <div className="detail-row"><span>{t('העברת מידע')}</span><strong className={statusClass(selectedInterface.flowStatus)}>{flowLabel(selectedInterface.flowStatus)}</strong></div>
-              <button className="full-button">{t('עריכת ממשק')}</button>
+              <section className="interface-color-settings">
+                <div className="interface-color-heading">
+                  <strong>{t('צבע הממשק')}</strong>
+                  <span className="color-preview" style={{ backgroundColor: selectedInterface.color ?? '#8995a8' }} />
+                </div>
+                <p>{t('צבע מסמן את הממשק; כשל נשאר אדום')}</p>
+                <div className="interface-color-swatches" role="group" aria-label={t('צבע הממשק')}>
+                  {interfaceColors.map((color) => (
+                    <button
+                      type="button"
+                      key={color}
+                      className={selectedInterface.color === color ? 'color-swatch selected' : 'color-swatch'}
+                      style={{ backgroundColor: color }}
+                      title={color}
+                      aria-label={`${t('צבע מותאם')} ${color}`}
+                      aria-pressed={selectedInterface.color === color}
+                      onClick={() => setInterfaceColor(selectedInterface.id, color)}
+                    />
+                  ))}
+                </div>
+                <label className="custom-color-control">
+                  <span>{t('בחירת צבע מותאם אישית')}</span>
+                  <input
+                    type="color"
+                    aria-label={t('בחירת צבע מותאם אישית')}
+                    value={selectedInterface.color ?? '#5c6bc0'}
+                    onChange={(event) => setInterfaceColor(selectedInterface.id, event.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="color-reset"
+                  disabled={!selectedInterface.color}
+                  onClick={() => setInterfaceColor(selectedInterface.id, undefined)}
+                >{t('צבע ברירת מחדל')}</button>
+              </section>
             </div>
           )}
           {selectedConnection && (
